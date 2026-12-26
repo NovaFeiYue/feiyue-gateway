@@ -3,6 +3,8 @@ name: 功能建议 / Feature request
 about: 分享需求和使用场景 / Describe a use case or improvement
 ---
 
+[网关文档](https://novafeiyue.github.io/gateway/docs/) · [Gateway documentation](https://novafeiyue.github.io/en/gateway/docs/)
+
 ### 使用场景 / Use case
 
 ### 目前遇到的困难 / Current difficulty
