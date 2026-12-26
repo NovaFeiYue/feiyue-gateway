@@ -1,0 +1,78 @@
+name: Publish FeiYue Gateway
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag (vX.Y.Z)
+        type: string
+        required: true
+      digest:
+        description: Verified SHA-256 digest of the distribution image (sha256:…)
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gateway-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ inputs.version }}
+      DIGEST: ${{ inputs.digest }}
+    steps:
+      - name: Extract the approved distribution
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="novafeiyue/gateway@$DIGEST"
+          docker pull --platform linux/amd64 "$image"
+          container=$(docker create --platform linux/amd64 "$image")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/dist" dist
+          docker cp "$container:/RELEASE_NOTES.md" RELEASE_NOTES.md
+      - name: Verify filenames, checksums and download links
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json, os, re
+          from pathlib import Path
+          root = Path("dist")
+          notes = Path("RELEASE_NOTES.md")
+          assert notes.is_file() and not notes.is_symlink() and notes.stat().st_size
+          names = {"gdrive-worker.js", "gdrive-worker-config.md", "THIRD-PARTY-NOTICES.txt"}
+          for program in ("gateway", "local-agent"):
+              for system in ("linux", "darwin", "windows"):
+                  for arch in ("amd64", "arm64"):
+                      ext = ".exe" if system == "windows" else ""
+                      names.add(f"emby-{program}-{system}-{arch}{ext}")
+          assert {p.name for p in root.iterdir()} == names | {"manifest.json", "checksums.txt"}
+          assert all(p.is_file() and not p.is_symlink() and p.stat().st_size for p in root.iterdir())
+          lines = (root / "checksums.txt").read_text().splitlines()
+          assert all(re.fullmatch(r"[a-f0-9]{64}  [A-Za-z0-9_.-]+", line) for line in lines)
+          assert sorted(line[66:] for line in lines) == sorted(names | {"manifest.json"})
+          manifest = json.loads((root / "manifest.json").read_text())
+          repo, version = os.environ["GITHUB_REPOSITORY"], os.environ["VERSION"]
+          assert manifest["repo"] == repo and manifest["tag"] == version
+          assert sorted(a["name"] for a in manifest["assets"]) == sorted(names)
+          for asset in manifest["assets"]:
+              file = root / asset["name"]
+              assert asset["size"] == file.stat().st_size
+              assert asset["sha256"] == hashlib.sha256(file.read_bytes()).hexdigest()
+              assert asset["download_url"] == f"https://github.com/{repo}/releases/download/{version}/{file.name}"
+          PY
+          (cd dist && sha256sum --strict --check checksums.txt)
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$VERSION" dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "飞跃网关 $VERSION" --notes-file RELEASE_NOTES.md --latest
